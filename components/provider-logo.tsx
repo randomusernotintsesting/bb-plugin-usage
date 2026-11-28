@@ -272,7 +272,11 @@ const LOGO_ALIASES: Record<string, string> = {
   moonshotai: "moonshot",
   "moonshot-ai": "moonshot",
   kimi: "moonshot",
-  "kimi-for-coding": "kimi",
+  "kimi-code": "moonshot",
+  "kimi-for-coding": "moonshot",
+  "acp-kimi-code": "moonshot",
+  "acp-agy": "antigravity",
+  "acp-antigravity": "antigravity",
   "z-ai": "zai",
   "zai-chat": "zai",
   xiaomi: "mimo",
@@ -296,7 +300,7 @@ export function modelLogoId(model: string | null | undefined): string | null {
   const normalized = base.split(":")[0] ?? base;
 
   if (normalized.startsWith("deepseek")) return "deepseek";
-  if (normalized.startsWith("kimi") || normalized.startsWith("moonshot")) return "moonshot";
+  if (normalized.startsWith("kimi") || normalized.startsWith("moonshot") || normalized === "k3" || normalized.startsWith("k3-") || normalized.startsWith("k3.")) return "moonshot";
   if (normalized.startsWith("claude")) return "claude";
   if (normalized.startsWith("gpt") || normalized.startsWith("o1") || normalized.startsWith("o3") || normalized.startsWith("o4") || normalized.startsWith("codex")) return "codex";
   if (normalized.startsWith("grok")) return "grok";

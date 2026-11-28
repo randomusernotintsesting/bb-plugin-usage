@@ -58,7 +58,7 @@ describe("host JSON usage collector", () => {
     ["codex", "rollout-cached.jsonl", 7], ["claude", "session.jsonl", 5],
     ["dsh", "session.v3.jsonl.zstd", 6], ["fx", "usage.jsonl", 5],
     ["grok", "unified.jsonl", 5], ["pi", "session.jsonl", 5],
-    ["prime", "session.jsonl", 5], ["antigravity", "usage.jsonl", 5],
+    ["prime", "session.jsonl", 5], ["antigravity", "usage.jsonl", 6],
     ["thaura", "usage.jsonl", 5],
   ] as const)("preserves the existing %s cache when Copilot collection is added", async (agentId, fileName, version) => {
     const directory = await temporaryDirectory();
@@ -1162,6 +1162,42 @@ describe("host JSON usage collector", () => {
       uncachedInputTokens: 1200,
       cachedInputTokens: 800,
       cacheWriteTokens: 50,
+      outputTokens: 300,
+    })]);
+  });
+
+  it("reads Antigravity project names from conversation_summaries.db and ignores thread-storage URIs", async () => {
+    const Database = (await import("better-sqlite3")).default;
+    const directory = await temporaryDirectory();
+    const cliDir = join(directory, "antigravity-cli");
+    const brainRoot = join(cliDir, "brain");
+    const logsDir = join(brainRoot, "conv-sql-1", ".system_generated", "logs");
+    const cachePath = join(directory, "cache", "antigravity.json");
+    await mkdir(logsDir, { recursive: true });
+    const db = new Database(join(cliDir, "conversation_summaries.db"));
+    db.exec("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, workspace_uris TEXT NOT NULL);");
+    db.prepare("INSERT INTO conversation_summaries VALUES (?, ?)").run(
+      "conv-sql-1",
+      JSON.stringify(["file:///Users/dev/.bb-machines/host/thread-storage", "file:///Users/dev/Projects/skladchina-new"]),
+    );
+    db.close();
+    await writeFile(join(logsDir, "transcript.jsonl"), JSON.stringify({
+      type: "PLANNER_RESPONSE",
+      created_at: "2026-08-09T10:00:00Z",
+      model: "gemini-4-neon-high",
+      input_tokens: 1000,
+      cache_read_tokens: 2000,
+      output_tokens: 300,
+    }) + "\n");
+
+    const first = await scan("antigravity", brainRoot, cachePath);
+    expect(first).toMatchObject({ fileCount: 1, changedFileCount: 1, reusedFileCount: 0, failureCount: 0 });
+    expect(first.rows).toEqual([expect.objectContaining({
+      modelProviderId: "google",
+      model: "gemini-4-neon-high",
+      project: "skladchina-new",
+      uncachedInputTokens: 1000,
+      cachedInputTokens: 2000,
       outputTokens: 300,
     })]);
   });

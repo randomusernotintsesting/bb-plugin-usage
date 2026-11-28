@@ -160,12 +160,43 @@ function uniqueCatalogMatch(modelIds: string[]): PricingResult | null {
   return null;
 }
 
+const kimiToMoonshotModels: Record<string, string> = {
+  k3: "kimi-k3",
+  "k3-256k": "kimi-k3",
+  "k3.1-pro": "kimi-k3.1-pro",
+  "k3.1-pro-highspeed": "kimi-k3.1-pro-highspeed",
+  "kimi-for-coding": "kimi-k2.7-code",
+  "kimi-for-coding-highspeed": "kimi-k2.7-code-highspeed",
+};
+
 export function resolvePricing(rawProviderId: string, model: string): PricingResult {
   const modelProviderId = normalizeProviderId(rawProviderId);
   const provider = activeProviders()[modelProviderId];
   if (provider) {
     const match = matchWithinProvider(modelProviderId, provider, model);
     if (match) return match;
+  }
+
+  if (modelProviderId === "kimi-for-coding") {
+    const normalized = model.trim().toLowerCase().replace(/^kimi-code\//, "");
+    const moonshotModel = kimiToMoonshotModels[normalized] ?? normalized;
+    const moonshot = activeProviders().moonshotai ?? catalog.moonshotai;
+    if (moonshot) {
+      const match = matchWithinProvider("moonshotai", moonshot, moonshotModel);
+      if (match) {
+        return {
+          modelProviderId,
+          modelProviderName: providerName(modelProviderId, provider ?? catalog[modelProviderId]) || "Kimi for Coding",
+          price: match.price,
+          status: "models-dev-alias",
+        };
+      }
+    }
+    const bundledKimi = catalog["kimi-for-coding"];
+    if (bundledKimi && bundledKimi !== provider) {
+      const match = matchWithinProvider(modelProviderId, bundledKimi, normalized);
+      if (match) return match;
+    }
   }
 
   const builtin = builtinPrices[modelProviderId]?.models[model.trim().toLowerCase()];

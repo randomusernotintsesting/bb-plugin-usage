@@ -1,4 +1,16 @@
 import { grokLimitsCommand, grokLimitSnapshotSchema } from "./lib/grok-limits";
+import { kimiLimitsCommand, kimiLimitSnapshotSchema } from "./lib/kimi-limits";
+import { antigravityLimitsCommand, antigravityLimitSnapshotSchema } from "./lib/antigravity-limits";
+import {
+  PROVIDER_USAGE_GET_RESOURCE,
+  PROVIDER_USAGE_LIST_RESOURCES,
+  classifyUsageErrorStatus,
+  decodeUsageResourceId,
+  encodeUsageResourceId,
+  mapWindowsForProviderUsage,
+  providerUsageSourceContract,
+  type UsageSourceProvider,
+} from "./lib/provider-usage-source";
 import { createHash } from "node:crypto";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
@@ -106,6 +118,23 @@ export const grokLimitsMigration = `CREATE TABLE IF NOT EXISTS grok_limits (
   machine_id TEXT PRIMARY KEY, machine_name TEXT NOT NULL, snapshot_json TEXT,
   fetched_at TEXT, error TEXT
 );`;
+export const kimiLimitsMigration = `CREATE TABLE IF NOT EXISTS kimi_limits (
+  machine_id TEXT PRIMARY KEY, machine_name TEXT NOT NULL, snapshot_json TEXT,
+  fetched_at TEXT, error TEXT
+);`;
+export const antigravityLimitsMigration = `CREATE TABLE IF NOT EXISTS antigravity_limits (
+  machine_id TEXT PRIMARY KEY, machine_name TEXT NOT NULL, snapshot_json TEXT,
+  fetched_at TEXT, error TEXT
+);`;
+// Drop prior Unknown-project Antigravity buckets so the upgraded collector
+// repopulates them with live conversation_summaries.db workspace names instead
+// of double-counting the same day under both "Unknown" and the project name.
+export const antigravityProjectResetMigration = `
+DELETE FROM usage_event_sources WHERE event_key IN (
+  SELECT event_key FROM usage_events WHERE provider_id='antigravity' AND project='Unknown'
+);
+DELETE FROM usage_events WHERE provider_id='antigravity' AND project='Unknown';
+`;
 
 export async function syncGrokLimits(
   bb: BbPluginApi, db: Database, machine: Machine, signal: AbortSignal,
@@ -154,6 +183,112 @@ export function loadStoredGrokLimits(db: Database, connectedMachineIds: Set<stri
       agentId: "grok", agentName: "Grok Build", providerId: "grok", providerName: "Grok Build",
       accountEmail: null, accountIdentity: snapshot?.accountIdentity ?? null, planLabel: null,
       windows: snapshot?.windows ?? [], lastUpdatedAt: row.fetched_at,
+      status: error ? "error" : "ok", error,
+    }];
+  });
+}
+
+export async function syncKimiLimits(
+  bb: BbPluginApi, db: Database, machine: Machine, signal: AbortSignal,
+  executeHostCommand = runHostCommand,
+) {
+  try {
+    const output = await executeHostCommand(bb, machine, kimiLimitsCommand(), signal, {
+      title: "Usage: Kimi Code limits", timeoutMs: 45_000,
+    });
+    const diagnostic = output.match(/__BB_USAGE_ERROR__:([^\r\n]+)/)?.[1]?.trim();
+    if (diagnostic) throw new Error(diagnostic);
+    const json = output.match(/__BB_USAGE_BEGIN__\s*([\s\S]*?)\s*__BB_USAGE_END__:0/)?.[1];
+    if (!json) throw new Error("Kimi usage query returned incomplete output.");
+    const snapshot = kimiLimitSnapshotSchema.parse(JSON.parse(json));
+    if (!snapshot.windows.length) throw new Error("Kimi usage response contained no limit windows.");
+    db.prepare(`INSERT INTO kimi_limits (machine_id, machine_name, snapshot_json, fetched_at, error)
+      VALUES (?, ?, ?, ?, NULL) ON CONFLICT(machine_id) DO UPDATE SET
+      machine_name=excluded.machine_name, snapshot_json=excluded.snapshot_json, fetched_at=excluded.fetched_at, error=NULL`)
+      .run(machine.id, machine.name, JSON.stringify(snapshot), new Date().toISOString());
+    bb.log.info(`${machine.name}/kimi-limits: ${snapshot.windows.length} limit windows`);
+  } catch (error) {
+    const message = errorMessage(error);
+    if (message === "no-kimi-credential") {
+      db.prepare("DELETE FROM kimi_limits WHERE machine_id=?").run(machine.id);
+      bb.log.debug(`${machine.name}/kimi-limits: not configured (${message})`);
+      return;
+    }
+    db.prepare(`INSERT INTO kimi_limits (machine_id, machine_name, error) VALUES (?, ?, ?)
+      ON CONFLICT(machine_id) DO UPDATE SET machine_name=excluded.machine_name, error=excluded.error`)
+      .run(machine.id, machine.name, message);
+    bb.log.warn(`${machine.name}/kimi-limits: ${message}`);
+  }
+}
+
+export function loadStoredKimiLimits(db: Database, connectedMachineIds: Set<string>): ProviderLimitSource[] {
+  const rows = db.prepare("SELECT * FROM kimi_limits ORDER BY machine_name").all() as Array<{
+    machine_id: string; machine_name: string; snapshot_json: string | null; fetched_at: string | null; error: string | null;
+  }>;
+  return rows.filter((row) => connectedMachineIds.has(row.machine_id)).flatMap((row): ProviderLimitSource[] => {
+    let snapshot: z.infer<typeof kimiLimitSnapshotSchema> | null = null;
+    let error = row.error;
+    try { if (row.snapshot_json) snapshot = kimiLimitSnapshotSchema.parse(JSON.parse(row.snapshot_json)); }
+    catch { error = "Stored Kimi limits could not be read."; }
+    if (!snapshot?.windows.length) return [];
+    return [{
+      machineId: row.machine_id, machineName: row.machine_name,
+      agentId: "kimi", agentName: "Kimi Code", providerId: "kimi", providerName: "Kimi Code",
+      accountEmail: snapshot.accountEmail, accountIdentity: snapshot.accountIdentity, planLabel: snapshot.planLabel,
+      windows: snapshot.windows, lastUpdatedAt: row.fetched_at,
+      status: error ? "error" : "ok", error,
+    }];
+  });
+}
+
+export async function syncAntigravityLimits(
+  bb: BbPluginApi, db: Database, machine: Machine, signal: AbortSignal,
+  executeHostCommand = runHostCommand,
+) {
+  try {
+    const output = await executeHostCommand(bb, machine, antigravityLimitsCommand(), signal, {
+      title: "Usage: Antigravity limits", timeoutMs: 45_000,
+    });
+    const diagnostic = output.match(/__BB_USAGE_ERROR__:([^\r\n]+)/)?.[1]?.trim();
+    if (diagnostic) throw new Error(diagnostic);
+    const json = output.match(/__BB_USAGE_BEGIN__\s*([\s\S]*?)\s*__BB_USAGE_END__:0/)?.[1];
+    if (!json) throw new Error("Antigravity quota query returned incomplete output.");
+    const snapshot = antigravityLimitSnapshotSchema.parse(JSON.parse(json));
+    if (!snapshot.windows.length) throw new Error("Antigravity quota response contained no limit windows.");
+    db.prepare(`INSERT INTO antigravity_limits (machine_id, machine_name, snapshot_json, fetched_at, error)
+      VALUES (?, ?, ?, ?, NULL) ON CONFLICT(machine_id) DO UPDATE SET
+      machine_name=excluded.machine_name, snapshot_json=excluded.snapshot_json, fetched_at=excluded.fetched_at, error=NULL`)
+      .run(machine.id, machine.name, JSON.stringify(snapshot), new Date().toISOString());
+    bb.log.info(`${machine.name}/antigravity-limits: ${snapshot.windows.length} limit windows`);
+  } catch (error) {
+    const message = errorMessage(error);
+    if (message === "no-antigravity-credential") {
+      db.prepare("DELETE FROM antigravity_limits WHERE machine_id=?").run(machine.id);
+      bb.log.debug(`${machine.name}/antigravity-limits: not configured (${message})`);
+      return;
+    }
+    db.prepare(`INSERT INTO antigravity_limits (machine_id, machine_name, error) VALUES (?, ?, ?)
+      ON CONFLICT(machine_id) DO UPDATE SET machine_name=excluded.machine_name, error=excluded.error`)
+      .run(machine.id, machine.name, message);
+    bb.log.warn(`${machine.name}/antigravity-limits: ${message}`);
+  }
+}
+
+export function loadStoredAntigravityLimits(db: Database, connectedMachineIds: Set<string>): ProviderLimitSource[] {
+  const rows = db.prepare("SELECT * FROM antigravity_limits ORDER BY machine_name").all() as Array<{
+    machine_id: string; machine_name: string; snapshot_json: string | null; fetched_at: string | null; error: string | null;
+  }>;
+  return rows.filter((row) => connectedMachineIds.has(row.machine_id)).flatMap((row): ProviderLimitSource[] => {
+    let snapshot: z.infer<typeof antigravityLimitSnapshotSchema> | null = null;
+    let error = row.error;
+    try { if (row.snapshot_json) snapshot = antigravityLimitSnapshotSchema.parse(JSON.parse(row.snapshot_json)); }
+    catch { error = "Stored Antigravity limits could not be read."; }
+    if (!snapshot?.windows.length) return [];
+    return [{
+      machineId: row.machine_id, machineName: row.machine_name,
+      agentId: "antigravity", agentName: "Antigravity", providerId: "antigravity", providerName: "Antigravity",
+      accountEmail: snapshot.accountEmail, accountIdentity: snapshot.accountIdentity, planLabel: snapshot.planLabel,
+      windows: snapshot.windows, lastUpdatedAt: row.fetched_at,
       status: error ? "error" : "ok", error,
     }];
   });
@@ -483,6 +618,8 @@ function reconcileMachines(db: Database, machineIds: string[]) {
     db.prepare(`DELETE FROM usage_sources WHERE machine_id NOT IN (${placeholders})`).run(...machineIds);
     db.prepare(`DELETE FROM usage_sync_state WHERE machine_id NOT IN (${placeholders})`).run(...machineIds);
     db.prepare(`DELETE FROM grok_limits WHERE machine_id NOT IN (${placeholders})`).run(...machineIds);
+    db.prepare(`DELETE FROM kimi_limits WHERE machine_id NOT IN (${placeholders})`).run(...machineIds);
+    db.prepare(`DELETE FROM antigravity_limits WHERE machine_id NOT IN (${placeholders})`).run(...machineIds);
     db.prepare(`DELETE FROM opencode_go_limits WHERE machine_id NOT IN (${placeholders})`).run(...machineIds);
     db.prepare(`DELETE FROM opencode_go_limit_state WHERE machine_id NOT IN (${placeholders})`).run(...machineIds);
     deleteOrphanEvents(db);
@@ -1047,7 +1184,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
   });
   const db = bb.storage.database();
-  bb.storage.migrate(db, [migration, pricingMigration, syncMetadataMigration, multiAgentMigration, pricingCatalogMigration, projectMigration, openCodeGoLimitsMigration, openCodeGoFingerprintMigration, grokLimitsMigration, freebuffRetirementMigration, scanRevisionMigration]);
+  bb.storage.migrate(db, [migration, pricingMigration, syncMetadataMigration, multiAgentMigration, pricingCatalogMigration, projectMigration, openCodeGoLimitsMigration, openCodeGoFingerprintMigration, grokLimitsMigration, freebuffRetirementMigration, scanRevisionMigration, kimiLimitsMigration, antigravityLimitsMigration, antigravityProjectResetMigration]);
   activateCachedCatalog(db);
   const syncCoordinator = createSyncCoordinator({
     completedAt: readLastCompletedSyncAt(db),
@@ -1096,6 +1233,8 @@ export default async function plugin(bb: BbPluginApi) {
           syncKilocode(bb, db, machine, home, timeoutSignal(KILOCODE_SYNC_TIMEOUT_MS, serviceSignal)),
           syncOpenCode(bb, db, machine, timeoutSignal(OPENCODE_SYNC_TIMEOUT_MS, serviceSignal)),
           syncGrokLimits(bb, db, machine, timeoutSignal(60_000, serviceSignal)),
+          syncKimiLimits(bb, db, machine, timeoutSignal(45_000, serviceSignal)),
+          syncAntigravityLimits(bb, db, machine, timeoutSignal(45_000, serviceSignal)),
           syncOpenCodeGo(bb, db, machine, timeoutSignal(OPENCODE_GO_SYNC_TIMEOUT_MS, serviceSignal)),
         ]);
       }
@@ -1142,6 +1281,8 @@ export default async function plugin(bb: BbPluginApi) {
             ...await loadProviderLimits(bb, machines, db),
             ...loadStoredOpenCodeGoLimits(db, connectedMachineIds),
             ...loadStoredGrokLimits(db, connectedMachineIds),
+            ...loadStoredKimiLimits(db, connectedMachineIds),
+            ...loadStoredAntigravityLimits(db, connectedMachineIds),
           ]));
         })(),
         loadAccountPoolLimits({ refreshAccountId }),
@@ -1195,6 +1336,165 @@ export default async function plugin(bb: BbPluginApi) {
       void syncAll().catch((error) => bb.log.error(`Usage sync failed: ${errorMessage(error)}`));
       return { ok: true as const };
     },
+  });
+
+  // Expose Kimi Code and Antigravity CLI quotas to BB's built-in "Provider usage"
+  // plugin (Settings -> Provider usage and the sidebar footer card).
+  const readStoredLimitRow = (source: UsageSourceProvider, machineId: string) => {
+    const table = source === "kimi" ? "kimi_limits" : "antigravity_limits";
+    return db.prepare(`SELECT machine_id, machine_name, snapshot_json, fetched_at, error FROM ${table} WHERE machine_id=?`)
+      .get(machineId) as { machine_id: string; machine_name: string; snapshot_json: string | null; fetched_at: string | null; error: string | null } | undefined;
+  };
+  const providerUsageInflight = new Map<string, Promise<z.infer<typeof providerUsageSourceContract[typeof PROVIDER_USAGE_GET_RESOURCE]["output"]>>>();
+
+  bb.rpc.register(providerUsageSourceContract, {
+    async [PROVIDER_USAGE_LIST_RESOURCES]() {
+      const machines = (await loadMachines()).filter((machine) => machine.status === "connected");
+      const kimiRows = new Map(
+        (db.prepare("SELECT machine_id, snapshot_json FROM kimi_limits").all() as Array<{ machine_id: string; snapshot_json: string | null }>)
+          .map((row) => [row.machine_id, row.snapshot_json]),
+      );
+      const agyRows = new Map(
+        (db.prepare("SELECT machine_id, snapshot_json FROM antigravity_limits").all() as Array<{ machine_id: string; snapshot_json: string | null }>)
+          .map((row) => [row.machine_id, row.snapshot_json]),
+      );
+      const resources: z.infer<typeof providerUsageSourceContract[typeof PROVIDER_USAGE_LIST_RESOURCES]["output"]>["resources"] = [];
+
+      await Promise.all(machines.map(async (machine) => {
+        const installedProviders = await bb.sdk.providers.list({ hostId: machine.id }).catch(() => []);
+        const kimiProvider = installedProviders.find((p) => p.id === "acp-kimi-code" || p.id === "kimi-code" || p.id === "kimi");
+        const agyProvider = installedProviders.find((p) => p.id === "acp-agy" || p.id === "acp-antigravity" || p.id === "antigravity");
+
+        const kimiStored = kimiRows.has(machine.id);
+        if (kimiStored || kimiProvider?.available) {
+          let accountKey: string | null = null;
+          try {
+            const raw = kimiRows.get(machine.id);
+            const parsed = raw ? kimiLimitSnapshotSchema.parse(JSON.parse(raw)) : null;
+            if (parsed?.accountIdentity) accountKey = `kimi:${parsed.accountIdentity}`;
+          } catch { /* ignore */ }
+          resources.push({
+            accountKey,
+            id: encodeUsageResourceId(machine.id, "kimi"),
+            providerId: kimiProvider?.id ?? "acp-kimi-code",
+            label: "Kimi Code",
+            scope: { kind: "host", hostId: machine.id, hostName: machine.name },
+          });
+        }
+
+        const agyStored = agyRows.has(machine.id);
+        if (agyStored || agyProvider?.available) {
+          let accountKey: string | null = null;
+          try {
+            const raw = agyRows.get(machine.id);
+            const parsed = raw ? antigravityLimitSnapshotSchema.parse(JSON.parse(raw)) : null;
+            if (parsed?.accountIdentity) accountKey = `antigravity:${parsed.accountIdentity}`;
+          } catch { /* ignore */ }
+          resources.push({
+            accountKey,
+            id: encodeUsageResourceId(machine.id, "antigravity"),
+            providerId: agyProvider?.id ?? "acp-agy",
+            label: "Antigravity",
+            scope: { kind: "host", hostId: machine.id, hostName: machine.name },
+          });
+        }
+      }));
+
+      resources.sort((a, b) => a.scope.kind === "host" && b.scope.kind === "host"
+        ? a.scope.hostName.localeCompare(b.scope.hostName) || a.label.localeCompare(b.label)
+        : a.label.localeCompare(b.label));
+      return { resources };
+    },
+    async [PROVIDER_USAGE_GET_RESOURCE]({ resourceId, refresh }) {
+      const parsedId = decodeUsageResourceId(resourceId);
+      if (!parsedId) throw new Error("Usage resource no longer exists.");
+      const existing = providerUsageInflight.get(resourceId);
+      if (existing && !refresh) return existing;
+
+      const load = (async () => {
+        const machines = await loadMachines();
+        const machine = machines.find((candidate) => candidate.id === parsedId.machineId);
+        if (!machine) throw new Error("Usage resource no longer exists.");
+        if (machine.status !== "connected") {
+          return {
+            accountKey: null,
+            observedAt: null,
+            usage: { status: "error" as const, plan: null, accountEmail: null, planLabel: null, message: "Machine is disconnected." },
+          };
+        }
+
+        let row = readStoredLimitRow(parsedId.source, machine.id);
+        const fetchedAtMs = row?.fetched_at ? Date.parse(row.fetched_at) : NaN;
+        const freshEnough = !refresh && row?.snapshot_json && !row.error && Number.isFinite(fetchedAtMs) && Date.now() - fetchedAtMs < 60_000;
+        if (!freshEnough) {
+          const signal = AbortSignal.timeout(40_000);
+          if (parsedId.source === "kimi") {
+            await syncKimiLimits(bb, db, machine, signal);
+          } else {
+            await syncAntigravityLimits(bb, db, machine, signal);
+          }
+          row = readStoredLimitRow(parsedId.source, machine.id);
+        }
+
+        if (!row) {
+          return {
+            accountKey: null,
+            observedAt: null,
+            usage: { status: "unauthenticated" as const, plan: null, accountEmail: null, planLabel: null },
+          };
+        }
+
+        const observedAt = row.fetched_at && Number.isFinite(Date.parse(row.fetched_at)) ? Date.parse(row.fetched_at) : null;
+        if (row.snapshot_json && !row.error) {
+          try {
+            const snapshot = parsedId.source === "kimi"
+              ? kimiLimitSnapshotSchema.parse(JSON.parse(row.snapshot_json))
+              : antigravityLimitSnapshotSchema.parse(JSON.parse(row.snapshot_json));
+            return {
+              accountKey: snapshot.accountIdentity ? `${parsedId.source}:${snapshot.accountIdentity}` : null,
+              observedAt: observedAt ?? Date.now(),
+              usage: {
+                status: "ok" as const,
+                plan: null,
+                accountEmail: snapshot.accountEmail,
+                planLabel: snapshot.planLabel,
+                windows: mapWindowsForProviderUsage(parsedId.source, snapshot.windows),
+              },
+            };
+          } catch {
+            // Fall through to error status if stored JSON is corrupt.
+          }
+        }
+
+        const errorStatus = classifyUsageErrorStatus(row.error);
+        if (errorStatus === "unauthenticated" || errorStatus === "expired") {
+          return {
+            accountKey: null,
+            observedAt,
+            usage: { status: errorStatus, plan: null, accountEmail: null, planLabel: null },
+          };
+        }
+        return {
+          accountKey: null,
+          observedAt,
+          usage: {
+            status: "error" as const,
+            plan: null,
+            accountEmail: null,
+            planLabel: null,
+            message: row.error ?? "Usage could not be collected from this machine.",
+          },
+        };
+      })().finally(() => {
+        if (providerUsageInflight.get(resourceId) === load) providerUsageInflight.delete(resourceId);
+      });
+
+      providerUsageInflight.set(resourceId, load);
+      return load;
+    },
+  }, {
+    experimental_discoverable: true,
+    experimental_description: "Exposes Kimi Code and Antigravity CLI quota windows to BB Provider Usage.",
   });
 
   bb.background.service("usage-collector", {

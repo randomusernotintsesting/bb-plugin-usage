@@ -218,7 +218,7 @@ describe("Freebuff retirement upgrade", () => {
           appliedMigrations = statements.length;
         },
       },
-      rpc: { register: (_contract: unknown, registered: unknown) => { handlers = registered as typeof handlers; } },
+      rpc: { register: (_contract: unknown, registered: Record<string, unknown>) => { if ("dashboard" in registered) handlers = registered as typeof handlers; } },
       sdk: { hosts: { list: async () => machines } },
       background: { service: vi.fn() },
     } as unknown as BbPluginApi;
@@ -256,8 +256,8 @@ describe("sync RPC", () => {
       settings: { define: vi.fn() },
       storage: { database: vi.fn(() => db), migrate: vi.fn() },
       rpc: {
-        register: vi.fn((_contract: unknown, registered: unknown) => {
-          handlers = registered as { sync: () => unknown };
+        register: vi.fn((_contract: unknown, registered: Record<string, unknown>) => {
+          if ("sync" in registered) handlers = registered as { sync: () => unknown };
         }),
       },
       sdk: { hosts: { list: vi.fn(() => collection) } },
@@ -291,8 +291,8 @@ describe("sync RPC", () => {
         migrate: vi.fn((_db: unknown, statements: string[]) => { for (const statement of statements) db.exec(statement); }),
       },
       rpc: {
-        register: vi.fn((_contract: unknown, registered: unknown) => {
-          handlers = registered as { sync: () => unknown };
+        register: vi.fn((_contract: unknown, registered: Record<string, unknown>) => {
+          if ("sync" in registered) handlers = registered as { sync: () => unknown };
         }),
       },
       sdk: {
@@ -366,8 +366,8 @@ describe("sync RPC", () => {
         migrate: vi.fn((_db: unknown, statements: string[]) => { for (const statement of statements) db.exec(statement); }),
       },
       rpc: {
-        register: vi.fn((_contract: unknown, registered: unknown) => {
-          handlers = registered as { sync: () => unknown };
+        register: vi.fn((_contract: unknown, registered: Record<string, unknown>) => {
+          if ("sync" in registered) handlers = registered as { sync: () => unknown };
         }),
       },
       sdk: {
@@ -462,8 +462,8 @@ describe("sync RPC", () => {
         migrate: vi.fn((_db: unknown, statements: string[]) => { for (const statement of statements) db.exec(statement); }),
       },
       rpc: {
-        register: vi.fn((_contract: unknown, registered: unknown) => {
-          handlers = registered as typeof handlers;
+        register: vi.fn((_contract: unknown, registered: Record<string, unknown>) => {
+          if ("sync" in registered) handlers = registered as typeof handlers;
         }),
       },
       sdk: {
@@ -1341,8 +1341,8 @@ describe("SQLite collector sync (Devin, Kilo Code)", () => {
         migrate: vi.fn((_db: unknown, statements: string[]) => { for (const statement of statements) db.exec(statement); }),
       },
       rpc: {
-        register: vi.fn((_contract: unknown, registered: unknown) => {
-          handlers = registered as { sync: () => unknown };
+        register: vi.fn((_contract: unknown, registered: Record<string, unknown>) => {
+          if ("sync" in registered) handlers = registered as { sync: () => unknown };
         }),
       },
       sdk: {
@@ -1682,7 +1682,7 @@ describe("Account Pooler limits RPC integration", () => {
         database: () => db,
         migrate: (_db: unknown, statements: string[]) => { for (const statement of statements) db.exec(statement); },
       },
-      rpc: { register: (_contract: unknown, handlers: { providerLimits: () => Promise<unknown> }) => { read = handlers.providerLimits; } },
+      rpc: { register: (_contract: unknown, handlers: { providerLimits?: () => Promise<unknown> }) => { if (handlers.providerLimits) read = handlers.providerLimits; } },
       sdk: {
         hosts: { list: hosts },
         plugins: {
@@ -1761,7 +1761,7 @@ describe("provider limits after a reset", () => {
         database: () => db,
         migrate: (_db: unknown, statements: string[]) => { for (const statement of statements) db.exec(statement); },
       },
-      rpc: { register: (_contract: unknown, handlers: { providerLimits: typeof read }) => { read = handlers.providerLimits; } },
+      rpc: { register: (_contract: unknown, handlers: { providerLimits?: typeof read }) => { if (handlers.providerLimits) read = handlers.providerLimits; } },
       sdk: {
         hosts: { list: vi.fn().mockResolvedValue([{ id: "laptop", name: "Laptop", status: "connected" }]) },
         plugins: { list: vi.fn().mockResolvedValue({ plugins: [{ id: "account-pool", enabled: true }] }), callRpc },
@@ -1880,8 +1880,8 @@ describe("retained usage through the real sync path", () => {
         migrate: vi.fn((_db: unknown, statements: string[]) => { for (const statement of statements) db.exec(statement); }),
       },
       rpc: {
-        register: vi.fn((_contract: unknown, registered: unknown) => {
-          handlers = registered as typeof handlers;
+        register: vi.fn((_contract: unknown, registered: Record<string, unknown>) => {
+          if ("sync" in registered) handlers = registered as typeof handlers;
         }),
       },
       sdk: {

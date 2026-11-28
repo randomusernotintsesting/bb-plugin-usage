@@ -120,8 +120,19 @@ function lines(content: string) {
   return parsed;
 }
 
+const ANTIGRAVITY_EFFORT_SUFFIX = /-(?:low|medium|high|xhigh|max)$/i;
+
+function resolveAgentPricing(agentId: AgentId, modelProviderId: string, model: string) {
+  const direct = resolvePricing(modelProviderId, model);
+  if (direct.price || agentId !== "antigravity") return direct;
+  const stripped = model.trim().replace(ANTIGRAVITY_EFFORT_SUFFIX, "");
+  if (!stripped || stripped === model.trim()) return direct;
+  const fallback = resolvePricing(modelProviderId, stripped);
+  return fallback.price ? { ...fallback, status: "models-dev-alias" as const } : direct;
+}
+
 function usageRecord(input: UsageInput, context: ParseContext): UsageRecord {
-  const pricing = resolvePricing(input.modelProviderId, input.model);
+  const pricing = resolveAgentPricing(input.agentId, input.modelProviderId, input.model);
   const uncached = count(input.uncachedInputTokens);
   const cached = count(input.cachedInputTokens);
   const writes = count(input.cacheWriteTokens);

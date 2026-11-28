@@ -471,4 +471,31 @@ describe("agent cost fallback", () => {
       expect(parseHostUsageAggregates(JSON.stringify([{ ...row, loggedCostUsd: 7 }]), agent, machine)[0]).toMatchObject({ costUsd: 7, pricingStatus: "logged" });
     }
   });
+
+  it("prices Antigravity effort-suffixed models via their base catalog model", () => {
+    setPricingCatalog({
+      google: { name: "Google", models: {
+        "gemini-4-neon": { id: "gemini-4-neon", cost: { input: 3, output: 15, cache_read: 0.15 } },
+      } },
+    }, "test");
+    const content = JSON.stringify([{
+      day: "2026-11-28",
+      modelProviderId: "google",
+      model: "gemini-4-neon-high",
+      project: "skladchina-new",
+      loggedCostUsd: null,
+      uncachedInputTokens: 1_000_000,
+      cachedInputTokens: 1_000_000,
+      cacheWriteTokens: 0,
+      outputTokens: 100_000,
+    }]);
+    expect(parseHostUsageAggregates(content, "antigravity", machine)[0]).toMatchObject({
+      agentId: "antigravity",
+      model: "gemini-4-neon-high",
+      modelProviderId: "google",
+      pricingStatus: "models-dev-alias",
+      costUsd: 4.65,
+      cacheSavingsUsd: 2.85,
+    });
+  });
 });

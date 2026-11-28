@@ -125,4 +125,18 @@ describe("proxy provider fallback", () => {
     expect(resolvePricing("cliproxy", "gpt-5.6-terra-high")).toMatchObject({ modelProviderId: "openai", status: "models-dev-alias", price: { input: 2 } });
     expect(priceFor("cliproxy", "swe-2-max")).toBeNull();
   });
+
+  it("prices kimi-for-coding models via moonshotai when live catalog has an empty kimi-for-coding entry", () => {
+    setPricingCatalog({
+      "kimi-for-coding": { name: "Kimi For Coding", models: {} },
+      moonshotai: catalogProvider({
+        "kimi-k3": { input: 3, output: 15 },
+        "kimi-k3.1-pro": { input: 2, output: 10 },
+        "kimi-k2.7-code": { input: 0.95, output: 4 },
+      }, "Moonshot AI"),
+    }, "test");
+    expect(resolvePricing("kimi-for-coding", "k3")).toMatchObject({ modelProviderId: "kimi-for-coding", status: "models-dev-alias", price: { input: 3, output: 15 } });
+    expect(resolvePricing("kimi-for-coding", "k3.1-pro")).toMatchObject({ modelProviderId: "kimi-for-coding", status: "models-dev-alias", price: { input: 2, output: 10 } });
+    expect(resolvePricing("kimi-for-coding", "kimi-for-coding")).toMatchObject({ modelProviderId: "kimi-for-coding", status: "models-dev-alias", price: { input: 0.95, output: 4 } });
+  });
 });

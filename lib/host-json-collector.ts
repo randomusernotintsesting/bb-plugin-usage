@@ -90,8 +90,10 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
   // token_count records, and key buckets by the rollout's own session.
   // Other agents retain their existing versions; adding Copilot must not
   // force users without Copilot to reparse unrelated session logs.
+  // v6 (antigravity): read live workspace_uris from conversation_summaries.db
+  // and map OpenAI/GPT models to openai instead of google.
   const cacheVersion = input.agentId === "copilot" || input.agentId === "codex" ? 7
-    : input.agentId === "dsh" ? 6 : 5;
+    : input.agentId === "dsh" || input.agentId === "antigravity" ? 6 : 5;
   const allowedAgents = new Set<HostJsonAgentId>(["codex", "claude", "copilot", "dsh", "fx", "grok", "kimi", "pi", "prime", "antigravity", "thaura"]);
   if (!allowedAgents.has(input.agentId)) throw new Error("Unsupported usage agent.");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.sinceDay)) throw new Error("Invalid usage history boundary.");
@@ -549,10 +551,13 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
           const output = count(value.output_tokens);
           if (!usageDay || uncached + cached + output === 0) continue;
           const model = text(value.model, "unknown");
+          const lowerModel = model.toLowerCase();
           const convId = path.basename(path.dirname(path.dirname(path.dirname(filePath))));
           add(rows, {
             day: usageDay,
-            modelProviderId: model.toLowerCase().startsWith("claude") ? "anthropic" : "google",
+            modelProviderId: lowerModel.startsWith("claude") ? "anthropic"
+              : (lowerModel.startsWith("gpt") || lowerModel.startsWith("o1") || lowerModel.startsWith("o3") || lowerModel.startsWith("o4")) ? "openai"
+              : "google",
             model,
             project: antigravityProjectByConvId.get(convId) ?? "Unknown",
             loggedCostUsd: null,
@@ -748,21 +753,75 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
   const discovered: string[] = [];
   for (const root of [...new Set(input.roots)]) await walk(root, discovered);
   if (input.agentId === "antigravity") {
+    const parseWorkspaceProject = (uris: unknown): string | null => {
+      if (!Array.isArray(uris)) return null;
+      const candidates = uris.filter((uri): uri is string => typeof uri === "string" && uri.trim().length > 0);
+      if (candidates.length === 0) return null;
+      const preferred = candidates.find((uri) => !uri.includes("/thread-storage") && !uri.includes("\\thread-storage")) ?? candidates[0]!;
+      const rawUri = preferred.replace(/^file:\/\//, "");
+      let decoded = rawUri;
+      try { decoded = decodeURIComponent(rawUri); } catch { /* keep raw */ }
+      const name = projectName(decoded);
+      return name === "Unknown" ? null : name;
+    };
     for (const root of [...new Set(input.roots)]) {
       if (path.basename(root) !== "brain") continue;
+      const cliDir = path.dirname(root);
       try {
-        const meta = object(JSON.parse(await fs.promises.readFile(path.join(path.dirname(root), "cache", "conversation_metadata.json"), "utf8")));
+        const meta = object(JSON.parse(await fs.promises.readFile(path.join(cliDir, "cache", "conversation_metadata.json"), "utf8")));
         const conversations = object(meta?.conversations);
-        if (!conversations) continue;
-        for (const [convId, entry] of Object.entries(conversations)) {
-          const uris = object(object(entry)?.summary)?.WorkspaceURIs;
-          if (!Array.isArray(uris) || typeof uris[0] !== "string" || !uris[0].trim()) continue;
-          const rawUri = uris[0].replace(/^file:\/\//, "");
-          let decoded = rawUri;
-          try { decoded = decodeURIComponent(rawUri); } catch { /* keep raw */ }
-          antigravityProjectByConvId.set(convId, projectName(decoded));
+        if (conversations) {
+          for (const [convId, entry] of Object.entries(conversations)) {
+            const proj = parseWorkspaceProject(object(object(entry)?.summary)?.WorkspaceURIs);
+            if (proj) antigravityProjectByConvId.set(convId, proj);
+          }
         }
       } catch { /* metadata cache is optional */ }
+      const summariesDb = path.join(cliDir, "conversation_summaries.db");
+      if (fs.existsSync(summariesDb)) {
+        let loadedFromNodeSqlite = false;
+        try {
+          const sqliteMod = (globalThis as Record<string, any>).require?.("node:sqlite")
+            ?? (typeof require === "function" ? require("node:sqlite") : null);
+          if (sqliteMod?.DatabaseSync) {
+            const db = new sqliteMod.DatabaseSync(summariesDb, { readOnly: true });
+            try {
+              const summaryRows = db.prepare("SELECT conversation_id, workspace_uris FROM conversation_summaries").all() as Array<{ conversation_id?: unknown; workspace_uris?: unknown }>;
+              for (const row of summaryRows) {
+                if (typeof row.conversation_id !== "string" || typeof row.workspace_uris !== "string") continue;
+                try {
+                  const proj = parseWorkspaceProject(JSON.parse(row.workspace_uris));
+                  if (proj) antigravityProjectByConvId.set(row.conversation_id, proj);
+                } catch { /* ignore malformed workspace_uris */ }
+              }
+              loadedFromNodeSqlite = true;
+            } finally {
+              db.close();
+            }
+          }
+        } catch { /* fallback to sqlite3 CLI */ }
+        if (!loadedFromNodeSqlite) {
+          try {
+            const cpMod = (globalThis as Record<string, any>).require?.("node:child_process")
+              ?? (typeof require === "function" ? require("node:child_process") : null);
+            const r = cpMod?.spawnSync?.("sqlite3", ["-readonly", "-json", summariesDb, "SELECT conversation_id, workspace_uris FROM conversation_summaries;"], {
+              encoding: "utf8", timeout: 5000, maxBuffer: 4 * 1024 * 1024,
+            });
+            if (r?.status === 0 && r.stdout?.trim()) {
+              const summaryRows = JSON.parse(r.stdout);
+              if (Array.isArray(summaryRows)) {
+                for (const row of summaryRows) {
+                  if (typeof row?.conversation_id !== "string" || typeof row?.workspace_uris !== "string") continue;
+                  try {
+                    const proj = parseWorkspaceProject(JSON.parse(row.workspace_uris));
+                    if (proj) antigravityProjectByConvId.set(row.conversation_id, proj);
+                  } catch { /* ignore malformed workspace_uris */ }
+                }
+              }
+            }
+          } catch { /* sqlite3 CLI is optional */ }
+        }
+      }
     }
   }
   if (input.agentId === "kimi") {
