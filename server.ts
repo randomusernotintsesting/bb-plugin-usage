@@ -89,6 +89,7 @@ const AGENTS = [
   { id: "fx", name: "FX" },
   { id: "grok", name: "Grok Agent" },
   { id: "kilocode", name: "Kilo Code" },
+  { id: "kimi", name: "Kimi Code" },
   { id: "opencode", name: "OpenCode" },
   { id: "pi", name: "Pi" },
   { id: "prime", name: "Prime Agent" },
@@ -499,7 +500,8 @@ export function jsonAgentRoots(home: string, agentId: HostJsonAgentId, settings:
     : agentId === "dsh" ? [`${home}/.dsh/sessions`]
     : agentId === "fx" ? [`${home}/.fx/usage.jsonl`]
     : agentId === "grok" ? [`${home}/.grok/logs`]
-    : agentId === "antigravity" ? [`${home}/.antigravity-acp/usage.jsonl`]
+    : agentId === "antigravity" ? [`${home}/.antigravity-acp/usage.jsonl`, `${home}/.gemini/antigravity-cli/brain`]
+    : agentId === "kimi" ? [`${home}/.kimi/sessions`]
     : agentId === "thaura" ? [`${home}/.thaura/usage.jsonl`]
     : agentId === "prime" ? resolvedPrimeRoots
     : [`${home}/.pi/agent/sessions`, `${home}/.bb/pi-bridge-sessions`, ...configuredRoots(settings.piSessionRoots, home).filter((root) => {
@@ -1088,6 +1090,7 @@ export default async function plugin(bb: BbPluginApi) {
           syncJsonAgent(bb, db, machine, home, "pi", collectorSettings, timeoutSignal(JSON_AGENT_SYNC_TIMEOUT_MS, serviceSignal)),
           syncJsonAgent(bb, db, machine, home, "prime", collectorSettings, timeoutSignal(JSON_AGENT_SYNC_TIMEOUT_MS, serviceSignal)),
           syncJsonAgent(bb, db, machine, home, "antigravity", collectorSettings, timeoutSignal(JSON_AGENT_SYNC_TIMEOUT_MS, serviceSignal)),
+          syncJsonAgent(bb, db, machine, home, "kimi", collectorSettings, timeoutSignal(JSON_AGENT_SYNC_TIMEOUT_MS, serviceSignal)),
           syncJsonAgent(bb, db, machine, home, "thaura", collectorSettings, timeoutSignal(JSON_AGENT_SYNC_TIMEOUT_MS, serviceSignal)),
           syncDevin(bb, db, machine, home, timeoutSignal(DEVIN_SYNC_TIMEOUT_MS, serviceSignal)),
           syncKilocode(bb, db, machine, home, timeoutSignal(KILOCODE_SYNC_TIMEOUT_MS, serviceSignal)),

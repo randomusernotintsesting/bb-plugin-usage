@@ -1081,6 +1081,90 @@ describe("host JSON usage collector", () => {
     expect(result.error).toBe("A usage log could not be read.");
     expect(JSON.stringify(result)).not.toContain(directory);
   });
+
+  it("collects native Antigravity CLI transcripts and maps workspace project names", async () => {
+    const directory = await temporaryDirectory();
+    const brainRoot = join(directory, "brain");
+    const convId = "conv-test-123";
+    const logsDir = join(brainRoot, convId, ".system_generated", "logs");
+    const cacheDir = join(directory, "cache");
+    const cachePath = join(directory, "usage-cache", "antigravity.json");
+    await mkdir(logsDir, { recursive: true });
+    await mkdir(cacheDir, { recursive: true });
+    await writeFile(join(cacheDir, "conversation_metadata.json"), JSON.stringify({
+      conversations: {
+        [convId]: { summary: { WorkspaceURIs: ["file:///Users/dev/Projects/skladchina-new"] } },
+      },
+    }));
+    await writeFile(join(logsDir, "transcript.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", created_at: "2026-08-09T10:00:00Z" },
+      { step_index: 1, type: "PLANNER_RESPONSE", created_at: "2026-08-09T10:00:01Z", model: "gemini-4-neon-medium", input_tokens: 2500, cache_read_tokens: 20000, output_tokens: 340 },
+      { step_index: 2, type: "PLANNER_RESPONSE", created_at: "2026-08-09T10:00:05Z", model: "claude-sonnet-4-5", input_tokens: 1000, cache_read_tokens: 500, output_tokens: 200 },
+    ].map((value) => JSON.stringify(value)).join("\n"));
+    await writeFile(join(logsDir, "transcript_full.jsonl"), JSON.stringify({
+      step_index: 1, type: "PLANNER_RESPONSE", created_at: "2026-08-09T10:00:01Z", model: "gemini-4-neon-medium", input_tokens: 999999, cache_read_tokens: 0, output_tokens: 1,
+    }));
+
+    const first = await scan("antigravity", brainRoot, cachePath);
+    expect(first).toMatchObject({ fileCount: 1, changedFileCount: 1, reusedFileCount: 0, failureCount: 0 });
+    expect(first.rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        day: localDay("2026-08-09T10:00:01Z"),
+        modelProviderId: "google",
+        model: "gemini-4-neon-medium",
+        project: "skladchina-new",
+        uncachedInputTokens: 2500,
+        cachedInputTokens: 20000,
+        outputTokens: 340,
+      }),
+      expect.objectContaining({
+        day: localDay("2026-08-09T10:00:05Z"),
+        modelProviderId: "anthropic",
+        model: "claude-sonnet-4-5",
+        project: "skladchina-new",
+        uncachedInputTokens: 1000,
+        cachedInputTokens: 500,
+        outputTokens: 200,
+      }),
+    ]));
+    expect(first.rows).toHaveLength(2);
+  });
+
+  it("collects Kimi Code wire.jsonl StatusUpdate token usage", async () => {
+    const directory = await temporaryDirectory();
+    const kimiHome = join(directory, ".kimi");
+    const workDirPath = "/Users/dev/Projects/skladchina-new";
+    const workDirHash = createHash("md5").update(workDirPath, "utf8").digest("hex");
+    const sessionDir = join(kimiHome, "sessions", workDirHash, "sess-1");
+    const cachePath = join(directory, "cache", "kimi.json");
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(join(kimiHome, "kimi.json"), JSON.stringify({
+      work_dirs: [{ path: workDirPath, kaos: "local" }],
+    }));
+    await writeFile(join(kimiHome, "config.toml"), 'default_model = "kimi-code/kimi-for-coding"\n');
+    const tsSec = Date.parse("2026-08-09T12:00:00Z") / 1000;
+    await writeFile(join(sessionDir, "wire.jsonl"), [
+      { type: "metadata", protocol_version: "1.6" },
+      { timestamp: tsSec, message: { type: "StatusUpdate", payload: {
+        token_usage: { input_other: 1200, output: 300, input_cache_read: 800, input_cache_creation: 50 },
+        message_id: "msg-1",
+      } } },
+      { timestamp: tsSec + 5, message: { type: "StatusUpdate", payload: { plan_mode: true } } },
+    ].map((value) => JSON.stringify(value)).join("\n"));
+
+    const first = await scan("kimi", join(kimiHome, "sessions"), cachePath);
+    expect(first).toMatchObject({ fileCount: 1, changedFileCount: 1, reusedFileCount: 0, failureCount: 0 });
+    expect(first.rows).toEqual([expect.objectContaining({
+      day: localDay("2026-08-09T12:00:00Z"),
+      modelProviderId: "kimi-for-coding",
+      model: "kimi-for-coding",
+      project: "skladchina-new",
+      uncachedInputTokens: 1200,
+      cachedInputTokens: 800,
+      cacheWriteTokens: 50,
+      outputTokens: 300,
+    })]);
+  });
 });
 
 

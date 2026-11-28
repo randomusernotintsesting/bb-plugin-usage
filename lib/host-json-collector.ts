@@ -57,7 +57,7 @@ const aggregateSchema = z.object({
   outputTokens: z.number().int().nonnegative(),
 });
 const scanResultSchema = z.object({
-  agentId: z.enum(["codex", "claude", "copilot", "dsh", "devin", "fx", "grok", "kilocode", "pi", "prime", "antigravity", "thaura"]),
+  agentId: z.enum(["codex", "claude", "copilot", "dsh", "devin", "fx", "grok", "kilocode", "kimi", "pi", "prime", "antigravity", "thaura"]),
   fileCount: z.number().int().nonnegative(),
   changedFileCount: z.number().int().nonnegative(),
   reusedFileCount: z.number().int().nonnegative(),
@@ -92,7 +92,7 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
   // force users without Copilot to reparse unrelated session logs.
   const cacheVersion = input.agentId === "copilot" || input.agentId === "codex" ? 7
     : input.agentId === "dsh" ? 6 : 5;
-  const allowedAgents = new Set<HostJsonAgentId>(["codex", "claude", "copilot", "dsh", "fx", "grok", "pi", "prime", "antigravity", "thaura"]);
+  const allowedAgents = new Set<HostJsonAgentId>(["codex", "claude", "copilot", "dsh", "fx", "grok", "kimi", "pi", "prime", "antigravity", "thaura"]);
   if (!allowedAgents.has(input.agentId)) throw new Error("Unsupported usage agent.");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.sinceDay)) throw new Error("Invalid usage history boundary.");
   // Extra per-account homes (e.g. Codex profiles). Only the codex parser knows
@@ -110,6 +110,9 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
   const canDecompressZstd = typeof zlib.zstdDecompressSync === "function";
   // Files discovered under an account home map to that account name.
   const accountByPath = new Map<string, string>();
+  const antigravityProjectByConvId = new Map<string, string>();
+  const kimiProjectByDir = new Map<string, string>();
+  let kimiDefaultModel = "kimi-for-coding";
 
   function object(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -225,7 +228,11 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
     // after a migration, and they replay the same history.
     if (input.agentId === "dsh") return name === "session.v3.jsonl.zstd";
     if (input.agentId === "copilot") return name === "events.jsonl";
-    if (input.agentId === "fx" || input.agentId === "antigravity" || input.agentId === "thaura") return name === "usage.jsonl";
+    if (input.agentId === "fx" || input.agentId === "thaura") return name === "usage.jsonl";
+    if (input.agentId === "antigravity") {
+      return name === "usage.jsonl" || (name === "transcript.jsonl" && path.basename(path.dirname(filePath)) === "logs");
+    }
+    if (input.agentId === "kimi") return name === "wire.jsonl";
     if (input.agentId === "grok") return name === "unified.jsonl";
     return name.endsWith(".jsonl");
   }
@@ -514,25 +521,84 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
       }
 
       if (input.agentId === "antigravity") {
-        // Written by bb-plugin-antigravity-acp's provider bridge, one line
-        // per turn it forwards to the local `agy` CLI (agy has no session
-        // log of its own in this shape — the bridge is the source of truth).
-        if (value.kind !== "generation") continue;
-        const fact = object(value.fact);
-        const usageDay = day(fact?.created_at_ms);
-        if (!fact || !usageDay) continue;
-        const inputTokens = count(fact.input_tokens);
-        const cached = Math.min(inputTokens, count(fact.cache_read_tokens));
+        // Supports both bb-plugin-antigravity-acp's usage.jsonl ledger and
+        // native Antigravity CLI transcripts under ~/.gemini/antigravity-cli/brain.
+        if (value.kind === "generation") {
+          const fact = object(value.fact);
+          const usageDay = day(fact?.created_at_ms);
+          if (!fact || !usageDay) continue;
+          const inputTokens = count(fact.input_tokens);
+          const cached = Math.min(inputTokens, count(fact.cache_read_tokens));
+          add(rows, {
+            day: usageDay,
+            modelProviderId: text(fact.provider, "google"),
+            model: text(fact.model, "unknown"),
+            project: projectName(fact.cwd ?? fact.workspace ?? value.cwd),
+            loggedCostUsd: finite(fact.total_cost),
+            uncachedInputTokens: inputTokens - cached,
+            cachedInputTokens: cached,
+            cacheWriteTokens: 0,
+            outputTokens: count(fact.output_tokens),
+          });
+          continue;
+        }
+        if (value.type === "PLANNER_RESPONSE") {
+          const usageDay = day(value.created_at);
+          const uncached = count(value.input_tokens);
+          const cached = count(value.cache_read_tokens);
+          const output = count(value.output_tokens);
+          if (!usageDay || uncached + cached + output === 0) continue;
+          const model = text(value.model, "unknown");
+          const convId = path.basename(path.dirname(path.dirname(path.dirname(filePath))));
+          add(rows, {
+            day: usageDay,
+            modelProviderId: model.toLowerCase().startsWith("claude") ? "anthropic" : "google",
+            model,
+            project: antigravityProjectByConvId.get(convId) ?? "Unknown",
+            loggedCostUsd: null,
+            uncachedInputTokens: uncached,
+            cachedInputTokens: cached,
+            cacheWriteTokens: 0,
+            outputTokens: output,
+          });
+        }
+        continue;
+      }
+
+      if (input.agentId === "kimi") {
+        // Kimi Code CLI / ACP persists StatusUpdate wire events in
+        // ~/.kimi/sessions/<md5-workdir>/<session-id>/wire.jsonl.
+        const msg = object(value.message);
+        if (msg?.type !== "StatusUpdate") continue;
+        const payload = object(msg.payload);
+        const usage = object(payload?.token_usage);
+        if (!usage) continue;
+        const rawTs = finite(value.timestamp);
+        const usageDay = rawTs !== null ? day(rawTs < 1e12 ? rawTs * 1000 : rawTs) : day(value.timestamp);
+        if (!usageDay) continue;
+        const uncached = count(usage.input_other);
+        const cached = count(usage.input_cache_read);
+        const writes = count(usage.input_cache_creation);
+        const output = count(usage.output);
+        if (uncached + cached + writes + output === 0) continue;
+        const rawModel = text(payload?.model, kimiDefaultModel);
+        const model = rawModel.startsWith("kimi-code/") ? rawModel.slice("kimi-code/".length) : rawModel;
+        let project = "Unknown";
+        const segments = filePath.replace(/\\/g, "/").split("/");
+        const sessionsIdx = segments.lastIndexOf("sessions");
+        if (sessionsIdx >= 0 && sessionsIdx + 1 < segments.length) {
+          project = kimiProjectByDir.get(segments[sessionsIdx + 1]!) ?? "Unknown";
+        }
         add(rows, {
           day: usageDay,
-          modelProviderId: text(fact.provider, "google"),
-          model: text(fact.model, "unknown"),
-          project: projectName(fact.cwd ?? fact.workspace ?? value.cwd),
-          loggedCostUsd: finite(fact.total_cost),
-          uncachedInputTokens: inputTokens - cached,
+          modelProviderId: "kimi-for-coding",
+          model,
+          project,
+          loggedCostUsd: null,
+          uncachedInputTokens: uncached,
           cachedInputTokens: cached,
-          cacheWriteTokens: 0,
-          outputTokens: count(fact.output_tokens),
+          cacheWriteTokens: writes,
+          outputTokens: output,
         });
         continue;
       }
@@ -681,6 +747,45 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
 
   const discovered: string[] = [];
   for (const root of [...new Set(input.roots)]) await walk(root, discovered);
+  if (input.agentId === "antigravity") {
+    for (const root of [...new Set(input.roots)]) {
+      if (path.basename(root) !== "brain") continue;
+      try {
+        const meta = object(JSON.parse(await fs.promises.readFile(path.join(path.dirname(root), "cache", "conversation_metadata.json"), "utf8")));
+        const conversations = object(meta?.conversations);
+        if (!conversations) continue;
+        for (const [convId, entry] of Object.entries(conversations)) {
+          const uris = object(object(entry)?.summary)?.WorkspaceURIs;
+          if (!Array.isArray(uris) || typeof uris[0] !== "string" || !uris[0].trim()) continue;
+          const rawUri = uris[0].replace(/^file:\/\//, "");
+          let decoded = rawUri;
+          try { decoded = decodeURIComponent(rawUri); } catch { /* keep raw */ }
+          antigravityProjectByConvId.set(convId, projectName(decoded));
+        }
+      } catch { /* metadata cache is optional */ }
+    }
+  }
+  if (input.agentId === "kimi") {
+    for (const root of [...new Set(input.roots)]) {
+      const kimiHome = path.dirname(root);
+      try {
+        const meta = object(JSON.parse(await fs.promises.readFile(path.join(kimiHome, "kimi.json"), "utf8")));
+        const workDirs = Array.isArray(meta?.work_dirs) ? meta.work_dirs : [];
+        for (const rawDir of workDirs) {
+          const wd = object(rawDir);
+          if (typeof wd?.path !== "string" || !wd.path.trim()) continue;
+          const hash = crypto.createHash("md5").update(wd.path, "utf8").digest("hex");
+          const kaos = typeof wd.kaos === "string" && wd.kaos && wd.kaos !== "local" ? wd.kaos : "";
+          kimiProjectByDir.set(kaos ? `${kaos}_${hash}` : hash, projectName(wd.path));
+        }
+      } catch { /* metadata is optional */ }
+      try {
+        const config = await fs.promises.readFile(path.join(kimiHome, "config.toml"), "utf8");
+        const match = config.match(/^\s*default_model\s*=\s*"([^"]+)"/m);
+        if (match?.[1]?.trim()) kimiDefaultModel = match[1].trim();
+      } catch { /* config is optional */ }
+    }
+  }
   const accountDiscovered: string[] = [];
   if (accountRoot) {
     let accountEntries: import("node:fs").Dirent[] = [];

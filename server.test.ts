@@ -99,9 +99,16 @@ describe("JSON agent roots", () => {
     ]);
   });
 
-  it("points Antigravity at the provider bridge's own usage log", () => {
+  it("points Antigravity at the provider bridge's usage log and native CLI transcripts", () => {
     expect(jsonAgentRoots("/home/user", "antigravity", { piSessionRoots: "", primeSessionRoots: "" })).toEqual([
       "/home/user/.antigravity-acp/usage.jsonl",
+      "/home/user/.gemini/antigravity-cli/brain",
+    ]);
+  });
+
+  it("points Kimi Code at its local sessions directory", () => {
+    expect(jsonAgentRoots("/home/user", "kimi", { piSessionRoots: "", primeSessionRoots: "" })).toEqual([
+      "/home/user/.kimi/sessions",
     ]);
   });
 
