@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { parseClaude, parseCodex, parseGrok, parseHostUsageAggregates, parseOpenCode, parsePi, parsePrime } from "./collectors";
+import { parseClaude, parseCodex, parseHostUsageAggregates, parseOpenCode, parsePi, parsePrime } from "./collectors";
 
 import { resetPricingCatalog, setPricingCatalog } from "./lib/pricing";
 
@@ -58,14 +58,6 @@ describe("usage collectors", () => {
   it("ignores zero-token synthetic Claude messages and malformed JSONL tails", () => {
     const content = `${JSON.stringify({ type: "assistant", timestamp: "2026-08-09T00:00:00Z", message: { id: "status", model: "<synthetic>", usage: {} } })}\n{"incomplete"`;
     expect(parseClaude(content, machine)).toEqual([]);
-  });
-
-  it("parses Grok reasoning as output", () => {
-    const content = JSON.stringify({
-      ts: "2026-08-09T00:00:00Z", sid: "session-2", msg: "shell.turn.inference_done",
-      ctx: { loop_index: 3, prompt_tokens: 100, cached_prompt_tokens: 60, completion_tokens: 15, reasoning_tokens: 5 },
-    });
-    expect(parseGrok(content, machine)[0]).toMatchObject({ agentId: "grok", modelProviderId: "xai", processedTokens: 120, outputTokens: 20 });
   });
 
   it("parses Pi's provider, token buckets, and logged cost", () => {

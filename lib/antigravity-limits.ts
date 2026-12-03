@@ -42,7 +42,9 @@ export function normalizeAntigravityLimits(input: unknown): { planLabel: string 
         : null;
       if (remaining === null) continue;
       const family = familyFor(modelId) ?? familyFor(typeof info?.displayName === "string" ? info.displayName : "");
-      if (!family) continue;
+      // Gemini quotas here belong to helper Flash/Lite models (summaries,
+      // monitors, tab completion), not the plan's selectable Gemini models.
+      if (family !== "claude-gpt") continue;
       const resetTime = isoDate(quota.resetTime);
       const current = modelFamilies[family];
       if (!current || remaining < current.minRemaining || (remaining === current.minRemaining && !current.resetTime && resetTime)) {

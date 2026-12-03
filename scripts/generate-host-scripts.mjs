@@ -8,8 +8,6 @@ const functions = [
   ["lib/host-json-collector.ts", "hostJsonCollector"],
   ["lib/devin-sqlite-collector.ts", "devinSqliteCollector"],
   ["lib/kilocode-sqlite-collector.ts", "kilocodeSqliteCollector"],
-  ["lib/grok-limits.ts", "normalizeGrokBilling"],
-  ["lib/kimi-limits.ts", "normalizeKimiUsage"],
   ["lib/antigravity-limits.ts", "normalizeAntigravityLimits"],
   ["lib/codex-resets.ts", "codexLaunch"],
   ["lib/codex-resets.ts", "codexResetCollector"],

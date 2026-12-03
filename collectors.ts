@@ -3,7 +3,7 @@ import { normalizeProviderId, resolvePricing, type PricingStatus } from "./lib/p
 // `codex-<name>` ids are emitted for extra Codex accounts whose CODEX_HOME
 // lives under ~/.codex-profiles/<name>, so each account stays a distinct agent
 // in grouping and filters instead of merging into "codex".
-export type AgentId = "codex" | "claude" | "copilot" | "dsh" | "devin" | "fx" | "grok" | "kilocode" | "kimi" | "opencode" | "pi" | "prime" | "antigravity" | "thaura" | `codex-${string}`;
+export type AgentId = "codex" | "claude" | "copilot" | "dsh" | "devin" | "fx" | "kilocode" | "opencode" | "pi" | "prime" | "antigravity" | "thaura" | `codex-${string}`;
 
 export type UsageRecord = {
   eventKey: string;
@@ -229,25 +229,6 @@ export function parseClaude(content: string, context: ParseContext): UsageRecord
   return records;
 }
 
-export function parseGrok(content: string, context: ParseContext): UsageRecord[] {
-  const records: UsageRecord[] = [];
-  for (const { value, line } of lines(content)) {
-    if (value.msg !== "shell.turn.inference_done") continue;
-    const usage = object(value.ctx);
-    const timestamp = isoTimestamp(value.ts);
-    if (!usage || usage.prompt_tokens === undefined || !timestamp) continue;
-    const input = count(usage.prompt_tokens);
-    const cached = Math.min(input, count(usage.cached_prompt_tokens));
-    records.push(usageRecord({
-      eventKey: `grok:${text(value.sid, "session")}:${timestamp}:${count(usage.loop_index) || line}`, timestamp,
-      agentId: "grok", agentName: "Grok Agent", modelProviderId: "xai", model: text(usage.model, "grok-build-0.1"),
-      project: projectName(value.cwd), uncachedInputTokens: input - cached, cachedInputTokens: cached, cacheWriteTokens: 0,
-      outputTokens: count(usage.completion_tokens) + count(usage.reasoning_tokens),
-    }, context));
-  }
-  return records;
-}
-
 function parsePiCompatible(
   content: string,
   context: ParseContext,
@@ -341,13 +322,11 @@ export function parseHostUsageAggregates(content: string, agentId: Exclude<Agent
     : agentId === "copilot" ? "GitHub Copilot"
     : agentId === "dsh" ? "DeepSeek Harness"
     : agentId === "devin" ? "Devin"
-    : agentId === "grok" ? "Grok Agent"
     : agentId === "fx" ? "FX"
     : agentId === "prime" ? "Prime Agent"
     : agentId === "antigravity" ? "Antigravity"
     : agentId === "thaura" ? "Thaura"
     : agentId === "kilocode" ? "Kilo Code"
-    : agentId === "kimi" ? "Kimi Code"
     : "Pi";
 
   return values.flatMap((raw) => {

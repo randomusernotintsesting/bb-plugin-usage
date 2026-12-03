@@ -1812,16 +1812,6 @@ export default definePluginApp((app) => {
   });
   app.slots.experimental_providerIcon({
     providerKind: "agent",
-    providerId: "acp-kimi-code",
-    icon: ({ className }) => <ProviderLogo id="kimi" className={className} />,
-  });
-  app.slots.experimental_providerIcon({
-    providerKind: "agent",
-    providerId: "kimi-code",
-    icon: ({ className }) => <ProviderLogo id="kimi" className={className} />,
-  });
-  app.slots.experimental_providerIcon({
-    providerKind: "agent",
     providerId: "antigravity",
     icon: ({ className }) => <ProviderLogo id="antigravity" className={className} />,
   });

@@ -73,7 +73,7 @@ export const providerUsageSourceContract = defineRpcContract({
   },
 });
 
-export type UsageSourceProvider = "kimi" | "antigravity";
+export type UsageSourceProvider = "antigravity";
 
 export function encodeUsageResourceId(machineId: string, source: UsageSourceProvider) {
   return JSON.stringify([machineId, source]);
@@ -85,50 +85,16 @@ export function decodeUsageResourceId(resourceId: string): { machineId: string; 
     if (!Array.isArray(parsed) || parsed.length !== 2) return null;
     const [machineId, source] = parsed;
     if (typeof machineId !== "string" || !machineId) return null;
-    if (source !== "kimi" && source !== "antigravity") return null;
+    if (source !== "antigravity") return null;
     return { machineId, source };
   } catch {
     return null;
   }
 }
 
-export function mapWindowsForProviderUsage(source: UsageSourceProvider, windows: ProviderLimitWindow[]) {
+export function mapWindowsForProviderUsage(windows: ProviderLimitWindow[]) {
   return windows.map((window, index) => {
     const lower = window.label.toLowerCase();
-    if (source === "kimi") {
-      if (lower === "five-hour limit" || lower === "5h limit") {
-        return {
-          kind: "five-hour" as const,
-          id: `kimi-${index}`,
-          label: window.label,
-          usedPercent: window.usedPercent,
-          resetsAt: window.resetsAt,
-          model: null,
-          cost: null,
-        };
-      }
-      if (lower === "weekly limit") {
-        return {
-          kind: "weekly" as const,
-          id: `kimi-${index}`,
-          label: window.label,
-          usedPercent: window.usedPercent,
-          resetsAt: window.resetsAt,
-          model: null,
-          cost: null,
-        };
-      }
-      return {
-        kind: "custom" as const,
-        id: `kimi-${index}`,
-        label: window.label,
-        usedPercent: window.usedPercent,
-        resetsAt: window.resetsAt,
-        model: null,
-        cost: null,
-      };
-    }
-
     const model = lower.includes("gemini")
       ? "Gemini"
       : lower.includes("claude") || lower.includes("gpt")
@@ -159,7 +125,7 @@ export function mapWindowsForProviderUsage(source: UsageSourceProvider, windows:
 
 export function classifyUsageErrorStatus(message: string | null): "unauthenticated" | "expired" | "error" {
   if (!message) return "error";
-  if (message === "no-kimi-credential" || message === "no-antigravity-credential") return "unauthenticated";
+  if (message === "no-antigravity-credential") return "unauthenticated";
   if (/\b(?:401|403)\b|expired|unauthori[sz]ed|sign in|login/i.test(message)) return "expired";
   return "error";
 }

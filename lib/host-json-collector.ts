@@ -57,7 +57,7 @@ const aggregateSchema = z.object({
   outputTokens: z.number().int().nonnegative(),
 });
 const scanResultSchema = z.object({
-  agentId: z.enum(["codex", "claude", "copilot", "dsh", "devin", "fx", "grok", "kilocode", "kimi", "pi", "prime", "antigravity", "thaura"]),
+  agentId: z.enum(["codex", "claude", "copilot", "dsh", "devin", "fx", "kilocode", "pi", "prime", "antigravity", "thaura"]),
   fileCount: z.number().int().nonnegative(),
   changedFileCount: z.number().int().nonnegative(),
   reusedFileCount: z.number().int().nonnegative(),
@@ -94,7 +94,7 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
   // and map OpenAI/GPT models to openai instead of google.
   const cacheVersion = input.agentId === "copilot" || input.agentId === "codex" ? 7
     : input.agentId === "dsh" || input.agentId === "antigravity" ? 6 : 5;
-  const allowedAgents = new Set<HostJsonAgentId>(["codex", "claude", "copilot", "dsh", "fx", "grok", "kimi", "pi", "prime", "antigravity", "thaura"]);
+  const allowedAgents = new Set<HostJsonAgentId>(["codex", "claude", "copilot", "dsh", "fx", "pi", "prime", "antigravity", "thaura"]);
   if (!allowedAgents.has(input.agentId)) throw new Error("Unsupported usage agent.");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.sinceDay)) throw new Error("Invalid usage history boundary.");
   // Extra per-account homes (e.g. Codex profiles). Only the codex parser knows
@@ -113,8 +113,6 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
   // Files discovered under an account home map to that account name.
   const accountByPath = new Map<string, string>();
   const antigravityProjectByConvId = new Map<string, string>();
-  const kimiProjectByDir = new Map<string, string>();
-  let kimiDefaultModel = "kimi-for-coding";
 
   function object(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -234,8 +232,6 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
     if (input.agentId === "antigravity") {
       return name === "usage.jsonl" || (name === "transcript.jsonl" && path.basename(path.dirname(filePath)) === "logs");
     }
-    if (input.agentId === "kimi") return name === "wire.jsonl";
-    if (input.agentId === "grok") return name === "unified.jsonl";
     return name.endsWith(".jsonl");
   }
 
@@ -482,22 +478,6 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
         continue;
       }
 
-      if (input.agentId === "grok") {
-        if (value.msg !== "shell.turn.inference_done") continue;
-        const usage = object(value.ctx);
-        const usageDay = day(value.ts);
-        if (!usage || usage.prompt_tokens === undefined || !usageDay) continue;
-        const prompt = count(usage.prompt_tokens);
-        const cached = Math.min(prompt, count(usage.cached_prompt_tokens));
-        if (typeof value.cwd === "string") sessionProject = projectName(value.cwd);
-        add(rows, {
-          day: usageDay, modelProviderId: "xai", model: text(usage.model, "grok-build-0.1"), project: sessionProject, loggedCostUsd: null,
-          uncachedInputTokens: prompt - cached, cachedInputTokens: cached, cacheWriteTokens: 0,
-          outputTokens: count(usage.completion_tokens) + count(usage.reasoning_tokens),
-        });
-        continue;
-      }
-
       if (input.agentId === "fx") {
         if (value.kind !== "generation") continue;
         const fact = object(value.fact);
@@ -567,44 +547,6 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
             outputTokens: output,
           });
         }
-        continue;
-      }
-
-      if (input.agentId === "kimi") {
-        // Kimi Code CLI / ACP persists StatusUpdate wire events in
-        // ~/.kimi/sessions/<md5-workdir>/<session-id>/wire.jsonl.
-        const msg = object(value.message);
-        if (msg?.type !== "StatusUpdate") continue;
-        const payload = object(msg.payload);
-        const usage = object(payload?.token_usage);
-        if (!usage) continue;
-        const rawTs = finite(value.timestamp);
-        const usageDay = rawTs !== null ? day(rawTs < 1e12 ? rawTs * 1000 : rawTs) : day(value.timestamp);
-        if (!usageDay) continue;
-        const uncached = count(usage.input_other);
-        const cached = count(usage.input_cache_read);
-        const writes = count(usage.input_cache_creation);
-        const output = count(usage.output);
-        if (uncached + cached + writes + output === 0) continue;
-        const rawModel = text(payload?.model, kimiDefaultModel);
-        const model = rawModel.startsWith("kimi-code/") ? rawModel.slice("kimi-code/".length) : rawModel;
-        let project = "Unknown";
-        const segments = filePath.replace(/\\/g, "/").split("/");
-        const sessionsIdx = segments.lastIndexOf("sessions");
-        if (sessionsIdx >= 0 && sessionsIdx + 1 < segments.length) {
-          project = kimiProjectByDir.get(segments[sessionsIdx + 1]!) ?? "Unknown";
-        }
-        add(rows, {
-          day: usageDay,
-          modelProviderId: "kimi-for-coding",
-          model,
-          project,
-          loggedCostUsd: null,
-          uncachedInputTokens: uncached,
-          cachedInputTokens: cached,
-          cacheWriteTokens: writes,
-          outputTokens: output,
-        });
         continue;
       }
 
@@ -822,27 +764,6 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
           } catch { /* sqlite3 CLI is optional */ }
         }
       }
-    }
-  }
-  if (input.agentId === "kimi") {
-    for (const root of [...new Set(input.roots)]) {
-      const kimiHome = path.dirname(root);
-      try {
-        const meta = object(JSON.parse(await fs.promises.readFile(path.join(kimiHome, "kimi.json"), "utf8")));
-        const workDirs = Array.isArray(meta?.work_dirs) ? meta.work_dirs : [];
-        for (const rawDir of workDirs) {
-          const wd = object(rawDir);
-          if (typeof wd?.path !== "string" || !wd.path.trim()) continue;
-          const hash = crypto.createHash("md5").update(wd.path, "utf8").digest("hex");
-          const kaos = typeof wd.kaos === "string" && wd.kaos && wd.kaos !== "local" ? wd.kaos : "";
-          kimiProjectByDir.set(kaos ? `${kaos}_${hash}` : hash, projectName(wd.path));
-        }
-      } catch { /* metadata is optional */ }
-      try {
-        const config = await fs.promises.readFile(path.join(kimiHome, "config.toml"), "utf8");
-        const match = config.match(/^\s*default_model\s*=\s*"([^"]+)"/m);
-        if (match?.[1]?.trim()) kimiDefaultModel = match[1].trim();
-      } catch { /* config is optional */ }
     }
   }
   const accountDiscovered: string[] = [];

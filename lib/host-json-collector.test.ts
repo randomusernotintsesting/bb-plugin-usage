@@ -57,7 +57,7 @@ describe("host JSON usage collector", () => {
   it.each([
     ["codex", "rollout-cached.jsonl", 7], ["claude", "session.jsonl", 5],
     ["dsh", "session.v3.jsonl.zstd", 6], ["fx", "usage.jsonl", 5],
-    ["grok", "unified.jsonl", 5], ["pi", "session.jsonl", 5],
+    ["pi", "session.jsonl", 5],
     ["prime", "session.jsonl", 5], ["antigravity", "usage.jsonl", 6],
     ["thaura", "usage.jsonl", 5],
   ] as const)("preserves the existing %s cache when Copilot collection is added", async (agentId, fileName, version) => {
@@ -454,10 +454,6 @@ describe("host JSON usage collector", () => {
       type: "assistant", timestamp: "2026-08-09T00:00:00Z",
       message: { id: "message-private", model: "claude-sonnet-5", content: "private", usage: { input_tokens: 40, cache_read_input_tokens: 60, cache_creation_input_tokens: 5, output_tokens: 20 } },
     }, { modelProviderId: "anthropic", uncachedInputTokens: 40, cachedInputTokens: 60, outputTokens: 20 }],
-    ["grok", "unified.jsonl", {
-      ts: "2026-08-09T00:00:00Z", msg: "shell.turn.inference_done",
-      ctx: { model: "grok-4", prompt_tokens: 100, cached_prompt_tokens: 60, completion_tokens: 15, reasoning_tokens: 5 },
-    }, { modelProviderId: "xai", uncachedInputTokens: 40, cachedInputTokens: 60, outputTokens: 20 }],
     ["pi", "session.jsonl", {
       type: "message", timestamp: "2026-08-09T00:00:00Z",
       message: { role: "assistant", provider: "google", model: "gemini-2.5-pro", content: "private", usage: { input: 40, cacheRead: 60, cacheWrite: 5, output: 20, cost: { total: 0.01 } } },
@@ -1128,42 +1124,6 @@ describe("host JSON usage collector", () => {
       }),
     ]));
     expect(first.rows).toHaveLength(2);
-  });
-
-  it("collects Kimi Code wire.jsonl StatusUpdate token usage", async () => {
-    const directory = await temporaryDirectory();
-    const kimiHome = join(directory, ".kimi");
-    const workDirPath = "/Users/dev/Projects/skladchina-new";
-    const workDirHash = createHash("md5").update(workDirPath, "utf8").digest("hex");
-    const sessionDir = join(kimiHome, "sessions", workDirHash, "sess-1");
-    const cachePath = join(directory, "cache", "kimi.json");
-    await mkdir(sessionDir, { recursive: true });
-    await writeFile(join(kimiHome, "kimi.json"), JSON.stringify({
-      work_dirs: [{ path: workDirPath, kaos: "local" }],
-    }));
-    await writeFile(join(kimiHome, "config.toml"), 'default_model = "kimi-code/kimi-for-coding"\n');
-    const tsSec = Date.parse("2026-08-09T12:00:00Z") / 1000;
-    await writeFile(join(sessionDir, "wire.jsonl"), [
-      { type: "metadata", protocol_version: "1.6" },
-      { timestamp: tsSec, message: { type: "StatusUpdate", payload: {
-        token_usage: { input_other: 1200, output: 300, input_cache_read: 800, input_cache_creation: 50 },
-        message_id: "msg-1",
-      } } },
-      { timestamp: tsSec + 5, message: { type: "StatusUpdate", payload: { plan_mode: true } } },
-    ].map((value) => JSON.stringify(value)).join("\n"));
-
-    const first = await scan("kimi", join(kimiHome, "sessions"), cachePath);
-    expect(first).toMatchObject({ fileCount: 1, changedFileCount: 1, reusedFileCount: 0, failureCount: 0 });
-    expect(first.rows).toEqual([expect.objectContaining({
-      day: localDay("2026-08-09T12:00:00Z"),
-      modelProviderId: "kimi-for-coding",
-      model: "kimi-for-coding",
-      project: "skladchina-new",
-      uncachedInputTokens: 1200,
-      cachedInputTokens: 800,
-      cacheWriteTokens: 50,
-      outputTokens: 300,
-    })]);
   });
 
   it("reads Antigravity project names from conversation_summaries.db and ignores thread-storage URIs", async () => {
